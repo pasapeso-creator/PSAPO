@@ -106,8 +106,8 @@ const Subscription: React.FC<Props> = ({ userCredits, onRequestSub }) => {
                 <div>
                    <h3 className={`text-2xl font-bold mb-2 ${selectedPlan === 'monthly' ? 'text-white' : 'text-slate-300'}`}>باقة البداية</h3>
                    <div className="flex items-baseline gap-2">
-                     <span className="text-4xl font-black text-blue-400">50</span>
-                     <span className="text-xl text-slate-500 line-through">100 ج.م</span>
+                     <span className="text-4xl font-black text-blue-400">100</span>
+                     <span className="text-xl text-slate-500 line-through">150 ج.م</span>
                    </div>
                 </div>
                 <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-colors shadow-lg ${
@@ -160,7 +160,7 @@ const Subscription: React.FC<Props> = ({ userCredits, onRequestSub }) => {
                      <Sparkles className="text-purple-400 animate-pulse" size={20} />
                    </div>
                    <div className="flex items-baseline gap-3">
-                     <span className="text-6xl font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-400">150</span>
+                     <span className="text-6xl font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-400">200</span>
                      <div className="flex flex-col items-start leading-none">
                        <span className="text-lg text-slate-500 line-through mb-1">300 ج.م</span>
                        <span className="text-xs font-bold text-green-400 bg-green-400/10 px-2 py-0.5 rounded border border-green-400/20">توفير 50%</span>
