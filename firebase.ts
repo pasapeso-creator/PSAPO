@@ -23,6 +23,10 @@ export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
 
+// Initialize Cloud Messaging (only in browser environment)
+import { getMessaging } from "firebase/messaging";
+export const messaging = typeof window !== "undefined" ? getMessaging(app) : null;
+
 // Configure Google Provider
 googleProvider.setCustomParameters({
   prompt: 'select_account'

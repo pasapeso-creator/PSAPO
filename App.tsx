@@ -25,6 +25,7 @@ import Footer from './components/Footer';
 import { updateUserCredits } from './services/userService';
 import { recordUsage } from './services/usageService';
 import { createPaymentRequest, hasPendingRequest } from './services/paymentService';
+import { requestNotificationPermission } from './services/fcmService';
 
 // Types
 import { AppRoute } from './types';
@@ -44,6 +45,8 @@ const AppLayout = () => {
       if (appUser) {
         const pending = await hasPendingRequest(appUser.uid);
         setPendingRequest(pending);
+        // Request notification permission when user is logged in
+        requestNotificationPermission();
       }
     };
     checkPending();
