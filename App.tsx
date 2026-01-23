@@ -25,7 +25,7 @@ import Footer from './components/Footer';
 import { updateUserCredits } from './services/userService';
 import { recordUsage } from './services/usageService';
 import { createPaymentRequest, hasPendingRequest } from './services/paymentService';
-import { requestNotificationPermission } from './services/fcmService';
+import { requestNotificationPermission, onMessageListener } from './services/fcmService';
 
 // Types
 import { AppRoute } from './types';
@@ -51,6 +51,24 @@ const AppLayout = () => {
     };
     checkPending();
   }, [appUser]);
+
+  // Listen for foreground messages
+  useEffect(() => {
+    onMessageListener().then((payload: any) => {
+      console.log("[App] Foreground notification received:", payload);
+      if (payload?.notification) {
+        showToast(
+          payload.notification.title || "إشعار جديد", 
+          "info", 
+          6000,   
+          payload.notification.icon || "/logo.png"
+        );
+        if (payload.notification.body) {
+           showToast(payload.notification.body, "success", 6000, "/logo.png");
+        }
+      }
+    }).catch(err => console.log('failed: ', err));
+  }, [showToast]);
 
   // Map current path to AppRoute
   const getAppRouteFromPath = (path: string): AppRoute => {
