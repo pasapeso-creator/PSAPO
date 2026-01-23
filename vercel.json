@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/__/auth/(.*)",
-      "destination": "https://peso-helper.firebaseapp.com/__/auth/$1"
+      "destination": "https://peso-ai-v2.firebaseapp.com/__/auth/$1"
     },
     {
       "source": "/(.*)",
