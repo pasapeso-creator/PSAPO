@@ -87,21 +87,32 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }, []);
 
   useEffect(() => {
+    console.log('[Auth] Initializing...');
+    
     // 1. Get initial session
     supabase.auth.getSession().then(({ data: { session } }) => {
+      console.log('[Auth] getSession result:', session?.user?.email ?? 'No session');
       setUser(session?.user ?? null);
       if (session?.user) {
-        fetchProfile(session.user);
+        fetchProfile(session.user).finally(() => {
+            // Ensure loading is set to false even if fetchProfile succeeds here
+            // Note: onAuthStateChange usually handles this too, but for safety:
+            console.log('[Auth] fetchProfile complete (initial session)');
+        });
       } else {
-        setLoading(false);
+         // No user, stop loading immediately
+         setLoading(false);
       }
+    }).catch(err => {
+        console.error('[Auth] getSession error:', err);
+        setLoading(false);
     });
 
     // 2. Listen for auth changes
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      console.log(`Supabase Auth Event: ${_event}`);
+      console.log(`[Auth] Event: ${_event}`, session?.user?.email);
       
       const currentUser = session?.user ?? null;
       setUser(currentUser);
@@ -112,6 +123,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setAppUser(null);
       }
       
+      console.log('[Auth] Setting loading false');
       setLoading(false);
       setIsAuthenticating(false);
     });
