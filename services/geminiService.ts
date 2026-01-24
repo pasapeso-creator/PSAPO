@@ -117,6 +117,42 @@ const getMimeType = (file: File): string => {
 
 // --- Exported Services ---
 
+// Helper to safely extract text from various SDK response formats
+const extractTextFromResponse = (response: any): string => {
+  try {
+    // Log for debugging
+    console.log("Extracting text from response:", response);
+
+    // 1. Try response.text() if it's a function
+    if (typeof response.text === 'function') {
+      return response.text();
+    }
+    
+    // 2. Try response.text if it's a property (string)
+    if (typeof response.text === 'string') {
+      return response.text;
+    }
+
+    // 3. Try candidates array (Google AI / Vertex AI common structure)
+    if (response.candidates && response.candidates.length > 0) {
+      const candidate = response.candidates[0];
+      if (candidate.content && candidate.content.parts && candidate.content.parts.length > 0) {
+        return candidate.content.parts.map((p: any) => p.text).join('');
+      }
+    }
+    
+    // 4. Try legacy/alternative paths
+    if (response.response && typeof response.response.text === 'function') {
+      return response.response.text();
+    }
+
+    return "";
+  } catch (error) {
+    console.error("Error extracting text:", error);
+    return "";
+  }
+};
+
 export const generateTextContent = async (prompt: string, systemInstruction?: string): Promise<string> => {
   return executeWithRetry(async (ai) => {
     const response = await ai.models.generateContent({
@@ -126,7 +162,9 @@ export const generateTextContent = async (prompt: string, systemInstruction?: st
         config: { systemInstruction }
       })
     });
-    return response.text || "عذراً، لم يتم إنشاء محتوى.";
+    
+    const text = extractTextFromResponse(response);
+    return text || "عذراً، لم يتم إنشاء محتوى.";
   }, "Generating Text");
 };
 
@@ -144,7 +182,9 @@ export const solveQuiz = async (question: string, imageBase64?: string, mimeType
       model: MODELS.QUIZ,
       contents: { parts },
     });
-    return response.text || "لم يتم العثور على إجابة.";
+    
+    const text = extractTextFromResponse(response);
+    return text || "لم يتم العثور على إجابة.";
   }, "Solving Quiz");
 };
 
@@ -168,7 +208,8 @@ export const solveSheet = async (file: File, prompt: string): Promise<string> =>
       }
     });
 
-    return response.text || "لم يتم العثور على حل.";
+    const text = extractTextFromResponse(response);
+    return text || "لم يتم العثور على حل.";
   }, "Solving Sheet");
 };
 
