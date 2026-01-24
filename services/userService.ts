@@ -1,29 +1,35 @@
-import { doc, getDoc, updateDoc, increment } from 'firebase/firestore';
-import { db } from '../firebase';
+import { supabase } from '../src/supabase';
 import { AppUser } from '../types';
 
 // Get user by ID
 export const getUser = async (userId: string): Promise<AppUser | null> => {
   try {
-    const userRef = doc(db, 'users', userId);
-    const userSnap = await getDoc(userRef);
+    const { data: user, error: userError } = await supabase.auth.getUser();
+    if (userError) throw userError;
+
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single();
     
-    if (userSnap.exists()) {
-      const data = userSnap.data();
-      return {
-        uid: userId,
-        email: data.email,
-        displayName: data.displayName,
-        photoURL: data.photoURL,
-        createdAt: data.createdAt?.toDate() || new Date(),
-        accountType: data.accountType || 'free',
-        subscriptionExpiresAt: data.subscriptionExpiresAt?.toDate() || null,
-        credits: data.credits ?? 0,
-        totalCreditsUsed: data.totalCreditsUsed || 0,
-        isAdmin: data.isAdmin || false,
-      };
+    if (error) {
+      if (error.code === 'PGRST116') return null; // Not found
+      throw error;
     }
-    return null;
+    
+    return {
+      uid: userId,
+      email: profile.email,
+      displayName: profile.display_name,
+      photoURL: profile.photo_url,
+      createdAt: new Date(profile.created_at),
+      accountType: profile.account_type || 'free',
+      subscriptionExpiresAt: profile.subscription_expires_at ? new Date(profile.subscription_expires_at) : null,
+      credits: profile.credits ?? 0,
+      totalCreditsUsed: profile.total_credits_used || 0,
+      isAdmin: profile.is_admin || false,
+    };
   } catch (error) {
     console.error('Error getting user:', error);
     throw error;
@@ -33,18 +39,27 @@ export const getUser = async (userId: string): Promise<AppUser | null> => {
 // Update user credits
 export const updateUserCredits = async (userId: string, creditsToDeduct: number): Promise<boolean> => {
   try {
-    const userRef = doc(db, 'users', userId);
-    const userSnap = await getDoc(userRef);
+    // 1. Get current credits to check balance
+    const { data: profile, error: fetchError } = await supabase
+        .from('profiles')
+        .select('credits, total_credits_used')
+        .eq('id', userId)
+        .single();
     
-    if (!userSnap.exists()) return false;
+    if (fetchError || !profile) return false;
     
-    const currentCredits = userSnap.data().credits || 0;
-    if (currentCredits < creditsToDeduct) return false;
+    if (profile.credits < creditsToDeduct) return false;
+
+    // 2. Update credits using increment logic (manual calculation for now as rpc is complex to setup initially)
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({ 
+        credits: profile.credits - creditsToDeduct,
+        total_credits_used: (profile.total_credits_used || 0) + creditsToDeduct
+      })
+      .eq('id', userId);
     
-    await updateDoc(userRef, {
-      credits: increment(-creditsToDeduct),
-      totalCreditsUsed: increment(creditsToDeduct),
-    });
+    if (updateError) throw updateError;
     
     return true;
   } catch (error) {
@@ -60,21 +75,19 @@ export const activateSubscription = async (
   customCredits?: number
 ): Promise<{ success: boolean; credits: number }> => {
   try {
-    const userRef = doc(db, 'users', userId);
+    const { data: profile, error: fetchError } = await supabase
+        .from('profiles')
+        .select('credits')
+        .eq('id', userId)
+        .single();
+        
+    if (fetchError) throw new Error('User not found');
     
-    // First, read current user data
-    const userSnap = await getDoc(userRef);
-    if (!userSnap.exists()) {
-      throw new Error('User not found');
-    }
-    
-    const currentData = userSnap.data();
-    const currentCredits = currentData.credits ?? 0;
-    
+    const currentCredits = profile.credits ?? 0;
     const now = new Date();
     const expiresAt = new Date(now);
     
-    // Determine credits to add: custom or default based on plan
+    // Determine credits to add
     const newCredits = customCredits !== undefined 
       ? customCredits 
       : (plan === 'monthly' ? 100 : 300);
@@ -85,12 +98,16 @@ export const activateSubscription = async (
       expiresAt.setMonth(expiresAt.getMonth() + 3);
     }
     
-    // Update user with new subscription data
-    await updateDoc(userRef, {
-      accountType: plan,
-      subscriptionExpiresAt: expiresAt,
-      credits: currentCredits + newCredits,
-    });
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({
+        account_type: plan,
+        subscription_expires_at: expiresAt.toISOString(),
+        credits: currentCredits + newCredits,
+      })
+      .eq('id', userId);
+      
+    if (updateError) throw updateError;
     
     return { success: true, credits: newCredits };
   } catch (error) {

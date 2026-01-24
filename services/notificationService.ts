@@ -1,53 +1,36 @@
-import { 
-  collection, 
-  doc,
-  addDoc, 
-  getDocs, 
-  updateDoc,
-  query, 
-  where, 
-  orderBy,
-  serverTimestamp,
-  Timestamp,
-  onSnapshot,
-  Unsubscribe
-} from 'firebase/firestore';
-import { db } from '../firebase';
+import { supabase } from '../src/supabase';
 import { AppNotification } from '../types';
-
-const COLLECTION_NAME = 'notifications';
-
-// Firestore document data type
-interface FirestoreNotificationData {
-  userId: string;
-  type: 'subscription_approved' | 'subscription_rejected' | 'generation_complete' | 'credits_low';
-  title: string;
-  message: string;
-  read: boolean;
-  createdAt: Timestamp | null;
-}
 
 // Create a new notification
 export const createNotification = async (
   userId: string,
-  type: AppNotification['type'],
+  type: string,
   title: string,
-  message: string
+  message: string,
+  isAdminMessage: boolean = false,
+  isBroadcast: boolean = false
 ): Promise<string> => {
   try {
-    const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-      userId,
-      type,
-      title,
-      message,
-      read: false,
-      createdAt: serverTimestamp(),
-    });
+    const { data, error } = await supabase
+      .from('notifications')
+      .insert({
+        user_id: userId,
+        type,
+        title,
+        message,
+        read: false,
+        is_admin_message: isAdminMessage,
+        is_broadcast: isBroadcast
+      })
+      .select('id')
+      .single();
     
-    return docRef.id;
+    if (error) throw error;
+    
+    return data.id;
   } catch (error) {
     console.error('Error creating notification:', error);
-    throw error;
+    throw error; // Or handle silently depending on requirement
   }
 };
 
@@ -57,31 +40,24 @@ export const getUserNotifications = async (
   limitCount: number = 20
 ): Promise<AppNotification[]> => {
   try {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('userId', '==', userId)
-    );
+    const { data, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(limitCount);
+
+    if (error) throw error;
     
-    const querySnapshot = await getDocs(q);
-    const notifications: AppNotification[] = [];
-    
-    querySnapshot.forEach((docSnapshot) => {
-      const data = docSnapshot.data() as FirestoreNotificationData;
-      notifications.push({
-        id: docSnapshot.id,
-        userId: data.userId,
-        type: data.type,
-        title: data.title,
-        message: data.message,
-        read: data.read,
-        createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date(),
-      });
-    });
-    
-    // Sort by createdAt in memory (newest first) and limit
-    notifications.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    return notifications.slice(0, limitCount);
+    return data.map((n: any) => ({
+      id: n.id,
+      userId: n.user_id,
+      type: n.type as any,
+      title: n.title,
+      message: n.message,
+      read: n.read,
+      createdAt: new Date(n.created_at),
+    }));
   } catch (error) {
     console.error('Error getting notifications:', error);
     return [];
@@ -91,14 +67,14 @@ export const getUserNotifications = async (
 // Get unread notifications count
 export const getUnreadNotificationsCount = async (userId: string): Promise<number> => {
   try {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('userId', '==', userId),
-      where('read', '==', false)
-    );
-    
-    const querySnapshot = await getDocs(q);
-    return querySnapshot.size;
+    const { count, error } = await supabase
+      .from('notifications')
+      .select('*', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .eq('read', false);
+
+    if (error) throw error;
+    return count || 0;
   } catch (error) {
     console.error('Error getting unread count:', error);
     return 0;
@@ -108,10 +84,12 @@ export const getUnreadNotificationsCount = async (userId: string): Promise<numbe
 // Mark notification as read
 export const markNotificationAsRead = async (notificationId: string): Promise<void> => {
   try {
-    const notificationRef = doc(db, COLLECTION_NAME, notificationId);
-    await updateDoc(notificationRef, {
-      read: true,
-    });
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('id', notificationId);
+      
+    if (error) throw error;
   } catch (error) {
     console.error('Error marking notification as read:', error);
     throw error;
@@ -121,18 +99,13 @@ export const markNotificationAsRead = async (notificationId: string): Promise<vo
 // Mark all notifications as read
 export const markAllNotificationsAsRead = async (userId: string): Promise<void> => {
   try {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('userId', '==', userId),
-      where('read', '==', false)
-    );
-    
-    const querySnapshot = await getDocs(q);
-    const updatePromises = querySnapshot.docs.map((docSnapshot) => 
-      updateDoc(doc(db, COLLECTION_NAME, docSnapshot.id), { read: true })
-    );
-    
-    await Promise.all(updatePromises);
+    const { error } = await supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('user_id', userId)
+      .eq('read', false);
+      
+    if (error) throw error;
   } catch (error) {
     console.error('Error marking all notifications as read:', error);
     throw error;
@@ -143,33 +116,33 @@ export const markAllNotificationsAsRead = async (userId: string): Promise<void> 
 export const subscribeToNotifications = (
   userId: string,
   callback: (notifications: AppNotification[]) => void
-): Unsubscribe => {
-  const q = query(
-    collection(db, COLLECTION_NAME),
-    where('userId', '==', userId)
-  );
-  
-  return onSnapshot(q, (querySnapshot) => {
-    const notifications: AppNotification[] = [];
+): { unsubscribe: () => void } => {
+  const subscription = supabase
+    .channel('public:notifications')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${userId}`
+      },
+      async (_payload) => {
+        // Refresh notifications on any change
+        const notifications = await getUserNotifications(userId);
+        callback(notifications);
+      }
+    )
+    .subscribe();
     
-    querySnapshot.forEach((docSnapshot) => {
-      const data = docSnapshot.data() as FirestoreNotificationData;
-      notifications.push({
-        id: docSnapshot.id,
-        userId: data.userId,
-        type: data.type,
-        title: data.title,
-        message: data.message,
-        read: data.read,
-        createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date(),
-      });
-    });
-    
-    // Sort by createdAt (newest first)
-    notifications.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    callback(notifications);
-  });
+    // Initial fetch
+    getUserNotifications(userId).then(callback);
+
+  return {
+    unsubscribe: () => {
+      supabase.removeChannel(subscription);
+    }
+  };
 };
 
 // Create subscription approved notification
@@ -226,54 +199,34 @@ export const sendAdminNotification = async (
   title: string,
   message: string
 ): Promise<string> => {
-  try {
-    const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-      userId,
-      type: 'admin_message',
-      title,
-      message,
-      read: false,
-      createdAt: serverTimestamp(),
-      isAdminMessage: true,
-    });
-    
-    return docRef.id;
-  } catch (error) {
-    console.error('Error sending admin notification:', error);
-    throw error;
-  }
+  return createNotification(userId, 'admin_message', title, message, true, false);
 };
 
 // Send broadcast notification to all users (admin only)
 export const broadcastNotification = async (
   title: string,
   message: string,
-  userIds: string[]
+  userIds: string[] // List of user IDs to send to
 ): Promise<number> => {
   try {
-    let successCount = 0;
-    
-    // Send to each user
-    const promises = userIds.map(async (userId) => {
-      try {
-        await addDoc(collection(db, COLLECTION_NAME), {
-          userId,
-          type: 'admin_broadcast',
-          title,
-          message,
-          read: false,
-          createdAt: serverTimestamp(),
-          isAdminMessage: true,
-          isBroadcast: true,
-        });
-        successCount++;
-      } catch (err) {
-        console.error(`Error sending to user ${userId}:`, err);
-      }
-    });
-    
-    await Promise.all(promises);
-    return successCount;
+      // Supabase supports bulk insert
+      const notifications = userIds.map(userId => ({
+        user_id: userId,
+        type: 'admin_broadcast',
+        title,
+        message,
+        read: false,
+        is_admin_message: true,
+        is_broadcast: true
+      }));
+
+      // Insert in chunks if too large (Supabase limit is usually high but good practice)
+      const { error } = await supabase
+        .from('notifications')
+        .insert(notifications);
+
+      if (error) throw error;
+      return userIds.length;
   } catch (error) {
     console.error('Error broadcasting notification:', error);
     throw error;
@@ -285,31 +238,24 @@ export const getAdminSentNotifications = async (
   limitCount: number = 50
 ): Promise<AppNotification[]> => {
   try {
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('isAdminMessage', '==', true)
-    );
+     const { data, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('is_admin_message', true)
+      .order('created_at', { ascending: false })
+      .limit(limitCount);
+
+    if (error) throw error;
     
-    const querySnapshot = await getDocs(q);
-    const notifications: AppNotification[] = [];
-    
-    querySnapshot.forEach((docSnapshot) => {
-      const data = docSnapshot.data() as FirestoreNotificationData & { isAdminMessage?: boolean; isBroadcast?: boolean };
-      notifications.push({
-        id: docSnapshot.id,
-        userId: data.userId,
-        type: data.type as AppNotification['type'],
-        title: data.title,
-        message: data.message,
-        read: data.read,
-        createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date(),
-      });
-    });
-    
-    // Sort by createdAt (newest first) and limit
-    notifications.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    return notifications.slice(0, limitCount);
+    return data.map((n: any) => ({
+      id: n.id,
+      userId: n.user_id,
+      type: n.type as any,
+      title: n.title,
+      message: n.message,
+      read: n.read,
+      createdAt: new Date(n.created_at),
+    }));
   } catch (error) {
     console.error('Error getting admin notifications:', error);
     return [];

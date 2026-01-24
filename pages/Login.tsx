@@ -34,15 +34,12 @@ const Login: React.FC = () => {
   // INTRO ANIMATION TIMING
   // ============================================
   useEffect(() => {
-    // Skip intro if we're returning from a redirect
-    const isReturningFromRedirect = sessionStorage.getItem('firebase_redirect_in_progress');
-    
-    if (isReturningFromRedirect || isAuthenticating) {
-      // Show login immediately if we're processing a redirect
-      setShowLogin(true);
+    // Show login after animation unless we are authenticating (redirect back)
+    if (isAuthenticating) {
+       setShowLogin(true);
     } else {
-      const timer = setTimeout(() => setShowLogin(true), 2500);
-      return () => clearTimeout(timer);
+       const timer = setTimeout(() => setShowLogin(true), 2500);
+       return () => clearTimeout(timer);
     }
   }, [isAuthenticating]);
 

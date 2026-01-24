@@ -1,53 +1,21 @@
-import { 
-  collection, 
-  doc, 
-  getDocs, 
-  getDoc,
-  updateDoc,
-  query,
-  where,
-  orderBy,
-  limit,
-  startAfter,
-  Timestamp,
-  increment,
-  deleteDoc,
-  writeBatch
-} from 'firebase/firestore';
-import { db } from '../firebase';
+import { supabase } from '../src/supabase';
 import { AppUser } from '../types';
 
-const USERS_COLLECTION = 'users';
-
-// Firestore user document data type
-interface FirestoreUserData {
-  email: string;
-  displayName: string;
-  photoURL: string;
-  createdAt: Timestamp | null;
-  accountType: 'free' | 'monthly' | 'quarterly';
-  subscriptionExpiresAt: Timestamp | null;
-  credits: number;
-  totalCreditsUsed: number;
-  isAdmin: boolean;
-  isActive?: boolean;
-}
-
-// Convert Firestore data to AppUser type
-const mapFirestoreToAppUser = (id: string, data: FirestoreUserData): AppUser => {
+// Convert Supabase profile to AppUser type
+const mapProfileToAppUser = (data: any): AppUser => {
   return {
-    uid: id,
+    uid: data.id,
     email: data.email || '',
-    displayName: data.displayName || 'مستخدم',
-    photoURL: data.photoURL || '',
-    createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date(),
-    accountType: data.accountType || 'free',
-    subscriptionExpiresAt: data.subscriptionExpiresAt instanceof Timestamp 
-      ? data.subscriptionExpiresAt.toDate() 
+    displayName: data.display_name || 'مستخدم',
+    photoURL: data.photo_url || '',
+    createdAt: new Date(data.created_at),
+    accountType: data.account_type || 'free',
+    subscriptionExpiresAt: data.subscription_expires_at 
+      ? new Date(data.subscription_expires_at) 
       : null,
     credits: data.credits ?? 0,
-    totalCreditsUsed: data.totalCreditsUsed || 0,
-    isAdmin: data.isAdmin || false,
+    totalCreditsUsed: data.total_credits_used || 0,
+    isAdmin: data.is_admin || false,
   };
 };
 
@@ -56,23 +24,15 @@ export const getAllUsers = async (
   limitCount: number = 50
 ): Promise<AppUser[]> => {
   try {
-    const q = query(
-      collection(db, USERS_COLLECTION),
-      limit(limitCount)
-    );
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limitCount);
+      
+    if (error) throw error;
     
-    const querySnapshot = await getDocs(q);
-    const users: AppUser[] = [];
-    
-    querySnapshot.forEach((docSnapshot) => {
-      const data = docSnapshot.data() as FirestoreUserData;
-      users.push(mapFirestoreToAppUser(docSnapshot.id, data));
-    });
-    
-    // Sort by createdAt (newest first)
-    users.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    return users;
+    return data.map(mapProfileToAppUser);
   } catch (error) {
     console.error('Error getting all users:', error);
     throw error;
@@ -82,15 +42,14 @@ export const getAllUsers = async (
 // Search users by name or email
 export const searchUsers = async (searchQuery: string): Promise<AppUser[]> => {
   try {
-    // Get all users first (Firestore doesn't support full-text search)
-    const allUsers = await getAllUsers(200);
-    
-    // Filter in memory
-    const lowerQuery = searchQuery.toLowerCase();
-    return allUsers.filter(user => 
-      user.displayName.toLowerCase().includes(lowerQuery) ||
-      user.email.toLowerCase().includes(lowerQuery)
-    );
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .or(`email.ilike.%${searchQuery}%,display_name.ilike.%${searchQuery}%`)
+      .limit(50);
+
+    if (error) throw error;
+    return data.map(mapProfileToAppUser);
   } catch (error) {
     console.error('Error searching users:', error);
     throw error;
@@ -103,19 +62,22 @@ export const adminUpdateUserCredits = async (
   creditsToAdd: number
 ): Promise<boolean> => {
   try {
-    const userRef = doc(db, USERS_COLLECTION, userId);
-    const userSnap = await getDoc(userRef);
+     const { data: profile, error: fetchError } = await supabase
+        .from('profiles')
+        .select('credits')
+        .eq('id', userId)
+        .single();
     
-    if (!userSnap.exists()) {
-      throw new Error('User not found');
-    }
+    if (fetchError || !profile) throw new Error('User not found');
     
-    const currentCredits = userSnap.data().credits || 0;
-    const newCredits = Math.max(0, currentCredits + creditsToAdd); // Prevent negative credits
+    const newCredits = Math.max(0, (profile.credits || 0) + creditsToAdd);
     
-    await updateDoc(userRef, {
-      credits: newCredits,
-    });
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({ credits: newCredits })
+      .eq('id', userId);
+      
+    if (updateError) throw updateError;
     
     return true;
   } catch (error) {
@@ -130,12 +92,12 @@ export const setUserCredits = async (
   credits: number
 ): Promise<boolean> => {
   try {
-    const userRef = doc(db, USERS_COLLECTION, userId);
-    
-    await updateDoc(userRef, {
-      credits: Math.max(0, credits),
-    });
-    
+    const { error } = await supabase
+      .from('profiles')
+      .update({ credits: Math.max(0, credits) })
+      .eq('id', userId);
+      
+    if (error) throw error;
     return true;
   } catch (error) {
     console.error('Error setting user credits:', error);
@@ -146,20 +108,24 @@ export const setUserCredits = async (
 // Toggle admin status (admin only)
 export const toggleAdminStatus = async (userId: string): Promise<boolean> => {
   try {
-    const userRef = doc(db, USERS_COLLECTION, userId);
-    const userSnap = await getDoc(userRef);
+    const { data: profile, error: fetchError } = await supabase
+        .from('profiles')
+        .select('is_admin')
+        .eq('id', userId)
+        .single();
+        
+    if (fetchError) throw new Error('User not found');
     
-    if (!userSnap.exists()) {
-      throw new Error('User not found');
-    }
+    const newStatus = !profile.is_admin;
     
-    const currentStatus = userSnap.data().isAdmin || false;
+    const { error: updateError } = await supabase
+      .from('profiles')
+      .update({ is_admin: newStatus })
+      .eq('id', userId);
+      
+    if (updateError) throw updateError;
     
-    await updateDoc(userRef, {
-      isAdmin: !currentStatus,
-    });
-    
-    return !currentStatus; // Return the new status
+    return newStatus;
   } catch (error) {
     console.error('Error toggling admin status:', error);
     throw error;
@@ -169,14 +135,18 @@ export const toggleAdminStatus = async (userId: string): Promise<boolean> => {
 // Get user by ID (admin only)
 export const getUserById = async (userId: string): Promise<AppUser | null> => {
   try {
-    const userRef = doc(db, USERS_COLLECTION, userId);
-    const userSnap = await getDoc(userRef);
+    const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .single();
     
-    if (!userSnap.exists()) {
-      return null;
+    if (error) {
+        if (error.code === 'PGRST116') return null;
+        throw error;
     }
     
-    return mapFirestoreToAppUser(userId, userSnap.data() as FirestoreUserData);
+    return mapProfileToAppUser(data);
   } catch (error) {
     console.error('Error getting user by ID:', error);
     throw error;
@@ -191,13 +161,17 @@ export const getUsersStats = async (): Promise<{
   totalCredits: number;
 }> => {
   try {
-    const allUsers = await getAllUsers(1000);
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('credits, account_type, is_admin');
+      
+    if (error) throw error;
     
     return {
-      totalUsers: allUsers.length,
-      subscribedUsers: allUsers.filter(u => u.accountType !== 'free').length,
-      adminUsers: allUsers.filter(u => u.isAdmin).length,
-      totalCredits: allUsers.reduce((sum, u) => sum + u.credits, 0),
+      totalUsers: data.length,
+      subscribedUsers: data.filter((u: any) => u.account_type !== 'free').length,
+      adminUsers: data.filter((u: any) => u.is_admin).length,
+      totalCredits: data.reduce((sum: number, u: any) => sum + (u.credits || 0), 0),
     };
   } catch (error) {
     console.error('Error getting users stats:', error);
@@ -205,50 +179,9 @@ export const getUsersStats = async (): Promise<{
   }
 };
 
-// Reset entire database (delete all data except current admin)
+// Reset entire database (Disabled for Supabase migration safety)
 export const resetDatabase = async (currentAdminId: string): Promise<{ success: boolean; message: string }> => {
-  try {
-    const batch = writeBatch(db);
-    let operationCount = 0;
-    const MAX_BATCH_SIZE = 450;
-
-    // 1. Delete Users (except admin)
-    const usersSnapshot = await getDocs(collection(db, USERS_COLLECTION));
-    for (const doc of usersSnapshot.docs) {
-      if (doc.id !== currentAdminId) {
-        batch.delete(doc.ref);
-        operationCount++;
-      }
-    }
-
-    // 2. Delete Notifications
-    const notificationsSnapshot = await getDocs(collection(db, 'notifications'));
-    for (const doc of notificationsSnapshot.docs) {
-      batch.delete(doc.ref);
-      operationCount++;
-    }
-
-    // 3. Delete Usage History
-    const usageSnapshot = await getDocs(collection(db, 'usageHistory'));
-    for (const doc of usageSnapshot.docs) {
-      batch.delete(doc.ref);
-      operationCount++;
-    }
-
-    // 4. Delete Payment Requests
-    const paymentsSnapshot = await getDocs(collection(db, 'paymentRequests'));
-    for (const doc of paymentsSnapshot.docs) {
-      batch.delete(doc.ref);
-      operationCount++;
-    }
-
-    if (operationCount > 0) {
-      await batch.commit();
-    }
-
-    return { success: true, message: 'All data has been reset successfully.' };
-  } catch (error: any) {
-    console.error('Error resetting database:', error);
-    return { success: false, message: error.message };
-  }
+  // Resetting database via client-side in Supabase is risky and requires careful RLS handling.
+  // For now, we disabled this to prevent accidental data loss during migration.
+  return { success: false, message: 'Database reset is disabled during migration.' };
 };

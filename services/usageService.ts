@@ -1,25 +1,5 @@
-import { 
-  collection, 
-  addDoc, 
-  getDocs, 
-  query, 
-  where, 
-  serverTimestamp,
-  Timestamp
-} from 'firebase/firestore';
-import { db } from '../firebase';
+import { supabase } from '../src/supabase';
 import { UsageRecord } from '../types';
-
-const COLLECTION_NAME = 'usageHistory';
-
-// Firestore document data type
-interface FirestoreUsageData {
-  userId: string;
-  action: 'assignment' | 'report' | 'presentation' | 'quiz' | 'sheet';
-  creditsUsed: number;
-  createdAt: Timestamp | null;
-  details: string;
-}
 
 // Record a usage
 export const recordUsage = async (
@@ -29,55 +9,51 @@ export const recordUsage = async (
   details: string = ''
 ): Promise<string> => {
   try {
-    const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-      userId,
-      action,
-      creditsUsed,
-      details,
-      createdAt: serverTimestamp(),
-    });
+    const { data, error } = await supabase
+      .from('usage_logs')
+      .insert({
+        user_id: userId,
+        action_type: action,
+        amount: creditsUsed,
+        // details column wasn't in original schema but can be added if needed, skipping for now based on sql provided
+      })
+      .select('id')
+      .single();
     
-    return docRef.id;
+    if (error) throw error;
+    
+    return data.id;
   } catch (error) {
     console.error('Error recording usage:', error);
     throw error;
   }
 };
 
-// Get user's usage history - simplified query without orderBy
+// Get user's usage history
 export const getUserUsageHistory = async (
   userId: string,
   limitCount: number = 50
 ): Promise<UsageRecord[]> => {
   try {
-    // Simple query without orderBy to avoid index requirement
-    const q = query(
-      collection(db, COLLECTION_NAME),
-      where('userId', '==', userId)
-    );
+    const { data, error } = await supabase
+      .from('usage_logs')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(limitCount);
+
+    if (error) throw error;
     
-    const querySnapshot = await getDocs(q);
-    const records: UsageRecord[] = [];
-    
-    querySnapshot.forEach((docSnapshot) => {
-      const data = docSnapshot.data() as FirestoreUsageData;
-      records.push({
-        id: docSnapshot.id,
-        userId: data.userId,
-        action: data.action,
-        creditsUsed: data.creditsUsed,
-        createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date(),
-        details: data.details,
-      });
-    });
-    
-    // Sort by createdAt in memory (newest first) and limit
-    records.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    
-    return records.slice(0, limitCount);
+    return data.map((record: any) => ({
+      id: record.id,
+      userId: record.user_id,
+      action: record.action_type as any,
+      creditsUsed: record.amount,
+      createdAt: new Date(record.created_at),
+      details: '', // Default empty as it's not in schema currently
+    }));
   } catch (error) {
     console.error('Error getting usage history:', error);
-    // Return empty array instead of throwing to prevent page crash
     return [];
   }
 };
