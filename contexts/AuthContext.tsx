@@ -1,8 +1,19 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
-import { User, Session } from '@supabase/supabase-js';
+import { User } from '@supabase/supabase-js';
 import { supabase } from '../src/supabase';
 import { AppUser } from '../types';
 import { INITIAL_CREDITS } from '../constants';
+
+// Diagnostic Helper
+const EnvCheck = () => {
+  const url = import.meta.env.VITE_SUPABASE_URL;
+  const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  return {
+    hasUrl: !!url && url.length > 0,
+    hasKey: !!key && key.length > 0,
+    urlValue: url ? `${url.substring(0, 15)}...` : '(missing)',
+  };
+};
 
 interface AuthContextType {
   user: User | null;
@@ -34,6 +45,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [appUser, setAppUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Helper to map Supabase profile to AppUser
   const mapProfileToAppUser = (user: User, profile: any): AppUser => {
@@ -61,7 +73,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
       if (error) {
         console.error('Error fetching profile:', error);
-        // If profile doesn't exist yet (race condition with trigger), fallback to minimal data
+        // Fallback if profile missing
         const fallbackUser: AppUser = {
             uid: currentUser.id,
             email: currentUser.email || '',
@@ -81,37 +93,62 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (data) {
         setAppUser(mapProfileToAppUser(currentUser, data));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Unexpected error fetching profile:', err);
+      // Don't block app on profile fetch error, just log it
     }
   }, []);
 
   useEffect(() => {
     console.log('[Auth] Initializing...');
-    
+    let mounted = true;
+
+    // Timeout safety net
+    const timeoutId = setTimeout(() => {
+      if (mounted && loading) {
+        console.error('[Auth] Timeout reached! Forcing loading to false.');
+        setError('Connection timed out. Please check your internet connection or try refreshing.');
+        setLoading(false);
+      }
+    }, 8000); // 8 seconds timeout
+
     // 1. Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      console.log('[Auth] getSession result:', session?.user?.email ?? 'No session');
+    supabase.auth.getSession().then(({ data: { session }, error: sessionError }) => {
+      if (!mounted) return;
+      
+      if (sessionError) {
+        console.error('[Auth] getSession Error:', sessionError);
+        setError(`Auth Error: ${sessionError.message}`);
+        setLoading(false);
+        return;
+      }
+
+      console.log('[Auth] getSession success:', session?.user?.email ?? 'No session');
       setUser(session?.user ?? null);
+      
       if (session?.user) {
         fetchProfile(session.user).finally(() => {
-            // Ensure loading is set to false even if fetchProfile succeeds here
-            // Note: onAuthStateChange usually handles this too, but for safety:
-            console.log('[Auth] fetchProfile complete (initial session)');
+            if (mounted) {
+                console.log('[Auth] fetchProfile complete');
+                setLoading(false);
+            }
         });
       } else {
-         // No user, stop loading immediately
          setLoading(false);
       }
     }).catch(err => {
-        console.error('[Auth] getSession error:', err);
-        setLoading(false);
+        if (mounted) {
+            console.error('[Auth] Critical init error:', err);
+            setError(`Critical Error: ${err.message || 'Unknown error'}`);
+            setLoading(false);
+        }
     });
 
     // 2. Listen for auth changes
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (!mounted) return;
       console.log(`[Auth] Event: ${_event}`, session?.user?.email);
       
       const currentUser = session?.user ?? null;
@@ -123,12 +160,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setAppUser(null);
       }
       
-      console.log('[Auth] Setting loading false');
       setLoading(false);
       setIsAuthenticating(false);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      clearTimeout(timeoutId);
+      subscription.unsubscribe();
+    };
   }, [fetchProfile]);
 
   const refreshUserData = async () => {
@@ -165,6 +205,75 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       throw error;
     }
   };
+
+  // ==========================================
+  // DIAGNOSTIC ERROR SCREEN
+  // ==========================================
+  // If we have a critical error or if env vars are missing, show this.
+  const envStatus = EnvCheck();
+  
+  if (error || !envStatus.hasUrl || !envStatus.hasKey) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        backgroundColor: '#0f172a',
+        color: 'white',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '20px',
+        textAlign: 'center',
+        direction: 'ltr'
+      }}>
+        <h1 style={{ color: '#ef4444', fontSize: '24px', marginBottom: '16px' }}>
+          System Diagnosis: Application Failed to Load
+        </h1>
+        
+        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '8px', maxWidth: '600px', width: '100%' }}>
+          <h3 style={{ borderBottom: '1px solid #334155', paddingBottom: '10px', marginBottom: '10px' }}>
+            Root Cause Analysis
+          </h3>
+          
+          <div style={{ marginBottom: '15px', textAlign: 'left' }}>
+            <p><strong>Status:</strong> {error ? 'Runtime Error' : 'Configuration Error'}</p>
+            {error && <p style={{ color: '#fca5a5' }}><strong>Error Message:</strong> {error}</p>}
+          </div>
+
+          <h3 style={{ borderBottom: '1px solid #334155', paddingBottom: '10px', marginBottom: '10px', marginTop: '20px' }}>
+            Environment Check (Vercel)
+          </h3>
+          
+          <ul style={{ textAlign: 'left', listStyle: 'none', padding: 0 }}>
+            <li style={{ marginBottom: '8px', display: 'flex', alignItems: 'center' }}>
+              <span style={{ marginRight: '10px' }}>{envStatus.hasUrl ? '✅' : '❌'}</span>
+              <span><strong>VITE_SUPABASE_URL:</strong> {envStatus.hasUrl ? 'Connected' : 'MISSING'}</span>
+            </li>
+            <li style={{ marginBottom: '8px', display: 'flex', alignItems: 'center' }}>
+              <span style={{ marginRight: '10px' }}>{envStatus.hasKey ? '✅' : '❌'}</span>
+              <span><strong>VITE_SUPABASE_ANON_KEY:</strong> {envStatus.hasKey ? 'Present' : 'MISSING'}</span>
+            </li>
+          </ul>
+
+          <div style={{ marginTop: '20px', padding: '10px', backgroundColor: '#334155', borderRadius: '4px', fontSize: '14px' }}>
+            <strong>Action Required:</strong>
+            <ul style={{ textAlign: 'left', marginTop: '5px' }}>
+              <li>If "MISSING": Add Environment Variables in Vercel Settings.</li>
+              <li>Then trigger a <strong>Redeploy</strong> (Environment variables are fixed at build time).</li>
+              <li>If "Runtime Error": Check Supabase "Authentication" settings and "Redirect URLs".</li>
+            </ul>
+          </div>
+          
+          <button 
+            onClick={() => window.location.reload()}
+            style={{ marginTop: '20px', padding: '10px 20px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const value: AuthContextType = {
     user,
