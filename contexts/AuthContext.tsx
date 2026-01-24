@@ -107,10 +107,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const timeoutId = setTimeout(() => {
       if (mounted && loading) {
         console.error('[Auth] Timeout reached! Forcing loading to false.');
-        setError('Connection timed out. Please check your internet connection or try refreshing.');
+        setError('Connection timed out (15s). Please check if your Supabase project is PAUSED in the dashboard.');
         setLoading(false);
       }
-    }, 8000); // 8 seconds timeout
+    }, 15000); // 15 seconds timeout for cold starts
 
     // 1. Get initial session
     supabase.auth.getSession().then(({ data: { session }, error: sessionError }) => {
